@@ -1322,6 +1322,12 @@ fn render_argument(argument: &Argument) -> Result<OsString, BypassReason> {
         }
         Argument::Rpath(directory) => format!("--codegen=link-arg=-Wl,-rpath,{directory}"),
         Argument::FuseLd(selection) => format!("--codegen=link-arg=-fuse-ld={selection}"),
+        Argument::DriverPrefix(directory) => format!(
+            "--codegen=link-arg=-B{}",
+            directory
+                .to_str()
+                .ok_or_else(|| BypassReason::NonUtf8Path(directory.clone()))?
+        ),
         // Nothing links while emitting dep-info; replayed verbatim.
         Argument::LinkResource(path) => format!(
             "--codegen=link-arg={}",

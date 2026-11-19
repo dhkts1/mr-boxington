@@ -3489,6 +3489,7 @@ fn test_linker() -> LinkerIdentity {
         driver: "/usr/bin/cc".into(),
         driver_version: "Apple clang version 17.0.0".into(),
         linker_version: "ld64-1200".into(),
+        linker_digest: None,
         crt_objects: BTreeMap::new(),
         sdk: Some("MacOSX15.0.sdk (24A335)".into()),
         deployment_target: None,
@@ -3520,6 +3521,17 @@ fn the_linker_identity_changes_the_action_key() {
         keyed(test_linker()),
         keyed(LinkerIdentity {
             driver_version: "Apple clang version 18.0.0".into(),
+            ..test_linker()
+        })
+    );
+    // A linker rebuilt under the same version line is another linker.
+    assert_ne!(
+        keyed(LinkerIdentity {
+            linker_digest: Some(CacheDigest::blake3(b"wild, one build")),
+            ..test_linker()
+        }),
+        keyed(LinkerIdentity {
+            linker_digest: Some(CacheDigest::blake3(b"wild, another build")),
             ..test_linker()
         })
     );
@@ -4449,6 +4461,98 @@ fn elf_keywords_are_keyed_on_a_native_linux_link() {
             "link-arg=-Wl,-z,nodelete".into()
         ))
     );
+}
+
+/// A `rustflags` entry of `-C link-arg=-B/opt/ci-tools/wild` selects a
+/// project's own linker for every link. On a native Unix link the directory
+/// is parsed, enters the key as written, and is handed to the linker identity
+/// probe, which resolves and hashes the linker it selects. A relative
+/// directory, a second different one, and any link no probe describes still
+/// bypass.
+#[test]
+fn a_driver_prefix_is_modeled_for_native_unix_links() {
+    let link = |flags: &[&str]| {
+        let mut arguments = vec![
+            "--crate-name=widget",
+            "--test",
+            "--emit=dep-info,link",
+            "--out-dir=target/debug/deps",
+        ];
+        arguments.extend_from_slice(flags);
+        arguments.push("src/lib.rs");
+        args(&arguments)
+    };
+    let prefix = "-Clink-arg=-B/opt/ci-tools/wild";
+    let parsed = RustcInvocation::parse_with(&link(&[prefix]), native_links());
+    if cfg!(windows) {
+        assert_eq!(
+            parsed,
+            Err(BypassReason::UnmodeledLinkArgument(
+                "link-arg=-B/opt/ci-tools/wild".into()
+            ))
+        );
+        return;
+    }
+    let invocation = parsed.expect("a `-B` prefix on a native link is cacheable");
+    assert_eq!(
+        invocation.driver_prefix(),
+        Some(Path::new("/opt/ci-tools/wild"))
+    );
+    let RustcAction { bytes, .. } = invocation
+        .action_linked_by(context(&[("src/lib.rs", "source")]), Some(test_linker()))
+        .unwrap();
+    let json = String::from_utf8(bytes).unwrap();
+    assert!(
+        json.contains(r#""--codegen=link-arg=-B/opt/ci-tools/wild""#),
+        "the directory must enter the key as written: {json}"
+    );
+    // The same directory twice is one prefix.
+    assert!(
+        RustcInvocation::parse_with(&link(&[prefix, prefix]), native_links())
+            .unwrap()
+            .driver_prefix()
+            .is_some()
+    );
+
+    for flags in [
+        &["-Clink-arg=-Bwild"][..],
+        &["-Clink-arg=-B"][..],
+        &["-Clink-args=-B/opt/ci-tools/wild"][..],
+    ] {
+        assert!(
+            matches!(
+                RustcInvocation::parse_with(&link(flags), native_links()),
+                Err(BypassReason::UnmodeledLinkArgument(_))
+            ),
+            "{flags:?} should not be cacheable"
+        );
+    }
+    assert_eq!(
+        RustcInvocation::parse_with(&link(&[prefix, "-Clink-arg=-B/opt/other"]), native_links()),
+        Err(BypassReason::UnmodeledLinkArgument(
+            "link-arg=-B/opt/other".into()
+        )),
+        "a second, different prefix names no single search"
+    );
+    // A cross-compiled link runs no driver the probe describes.
+    let mut cross = link(&[prefix]);
+    cross.insert(0, "--target=wasm32-unknown-unknown".into());
+    assert_eq!(
+        RustcInvocation::parse_with(&cross, native_links()),
+        Err(BypassReason::UnmodeledLinkArgument(
+            "link-arg=-B/opt/ci-tools/wild".into()
+        ))
+    );
+    // Where nothing links, the prefix is inert and the library caches.
+    let library = args(&[
+        "--crate-name=widget",
+        "--crate-type=lib",
+        "--emit=dep-info,metadata,link",
+        "--out-dir=target/debug/deps",
+        prefix,
+        "src/lib.rs",
+    ]);
+    assert!(RustcInvocation::parse(&library).is_ok());
 }
 
 /// `-fuse-ld=<name>` is the one link argument beyond `-oso_prefix` the
