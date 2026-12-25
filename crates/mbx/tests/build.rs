@@ -5730,6 +5730,102 @@ fn a_binary_target_named_like_a_build_script_still_runs() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ordinary binary\n");
 }
 
+/// With only build tools cached, an example and a program that shares a build
+/// script's crate name are still programs.
+#[test]
+fn program_links_named_like_build_tools_stay_out_of_the_cache() {
+    let store = tempfile::tempdir().unwrap();
+    let reports = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
+    std::fs::create_dir_all(project.path().join("examples")).unwrap();
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"named-bin\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"build-script-build\"\npath = \"src/main.rs\"\n",
+    )
+    .unwrap();
+    std::fs::write(project.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(project.path().join("examples/demo.rs"), "fn main() {}\n").unwrap();
+    generate_lockfile(project.path());
+
+    let bypasses = reports.path().join("bypasses.tsv");
+    cargo_with(
+        project.path(),
+        store.path(),
+        &reports.path().join("build.json"),
+        &["build", "--offline", "--bins", "--examples"],
+        &[
+            ("MBX_CACHE_PROGRAM_LINKS", "0"),
+            ("MBX_BYPASS_LOG", bypasses.to_str().unwrap()),
+        ],
+    );
+
+    let bypasses = std::fs::read_to_string(&bypasses).unwrap();
+    assert_eq!(
+        bypasses.matches("not cacheable yet: bin").count(),
+        2,
+        "{bypasses}"
+    );
+}
+
+/// A program restored from the store may be the store's own read-only object.
+/// Once a setting stops caching that link, rustc has to be able to replace it.
+#[cfg(unix)]
+#[test]
+fn a_restored_program_is_rebuilt_after_its_links_stop_being_cached() {
+    for setting in ["MBX_CACHE_PROGRAM_LINKS", "MBX_CACHE_LINKS"] {
+        let store = tempfile::tempdir().unwrap();
+        let reports = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        write_project(project.path());
+        let main = project.path().join("src/main.rs");
+        std::fs::write(&main, "fn main() { println!(\"first\"); }\n").unwrap();
+        build_with(
+            project.path(),
+            store.path(),
+            &reports.path().join("cold.json"),
+            &[],
+        );
+        std::fs::remove_dir_all(project.path().join("target")).unwrap();
+        let (warm, _) = build_with(
+            project.path(),
+            store.path(),
+            &reports.path().join("warm.json"),
+            &[],
+        );
+        assert_eq!(count(&warm, "misses"), 0, "{setting}: {warm}");
+
+        // A filesystem that clones restores writable files. Take the write
+        // permission away, so that every host tests what a hard link leaves.
+        let debug = project.path().join("target/debug");
+        let restored = find_files(&debug, |path| {
+            path.parent() != Some(debug.as_path())
+                && file_name_is(path, |name| {
+                    name.starts_with("fixture") && !name.ends_with(".o")
+                })
+        });
+        assert!(restored.len() >= 2, "{setting}: {restored:?}");
+        for path in &restored {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & !0o222)).unwrap();
+        }
+
+        std::fs::write(&main, "fn main() { println!(\"second\"); }\n").unwrap();
+        build_with(
+            project.path(),
+            store.path(),
+            &reports.path().join("uncached.json"),
+            &[(setting, "0")],
+        );
+        let output = Command::new(debug.join("fixture")).output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "second\n",
+            "{setting}"
+        );
+    }
+}
+
 #[test]
 fn a_library_sharing_the_build_script_prefix_keeps_its_compilation_cache() {
     // Without native-link caching a build script takes an execution-only
