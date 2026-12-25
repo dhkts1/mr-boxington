@@ -2305,6 +2305,80 @@ fn only_a_compiler_run_through_another_program_is_wrapped() {
     ));
 }
 
+/// Only a hard-linked restore is read-only, and only what this unit emits is
+/// about to be written again.
+#[cfg(unix)]
+#[test]
+fn an_uncached_compile_clears_the_read_only_outputs_it_will_write() {
+    let output = tempfile::tempdir().unwrap();
+    let program = format!("widget-0123456789abcdef{}", std::env::consts::EXE_SUFFIX);
+    let names = [
+        program.as_str(),
+        "libwidget-0123456789abcdef.rlib",
+        "libwidget-0123456789abcdef.rmeta",
+        "widget-0123456789abcdef.d",
+        "widget-fedcba9876543210.d",
+    ];
+    let restore = || {
+        for name in names {
+            let path = output.path().join(name);
+            if !path.exists() {
+                std::fs::write(&path, name).unwrap();
+            }
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+    };
+    let left = |wrapped: bool, emit: &[&str]| {
+        restore();
+        let mut arguments = [
+            "--crate-name",
+            "widget",
+            "--out-dir",
+            "deps",
+            "-C",
+            "extra-filename=-0123456789abcdef",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        arguments[3] = output.path().file_name().unwrap().to_owned();
+        arguments.extend(emit.iter().map(OsString::from));
+        super::clear_restored_outputs(wrapped, &arguments, output.path().parent().unwrap());
+        names
+            .into_iter()
+            .filter(|name| output.path().join(name).exists())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        left(false, &["--emit=dep-info,metadata,link"]),
+        ["widget-fedcba9876543210.d"]
+    );
+    assert_eq!(
+        left(false, &["--emit=dep-info,metadata"]),
+        [
+            program.as_str(),
+            "libwidget-0123456789abcdef.rlib",
+            "widget-fedcba9876543210.d"
+        ]
+    );
+    assert_eq!(
+        left(false, &[]),
+        [
+            "libwidget-0123456789abcdef.rmeta",
+            "widget-0123456789abcdef.d",
+            "widget-fedcba9876543210.d"
+        ],
+        "rustc links by default"
+    );
+    assert_eq!(
+        left(true, &["--emit=dep-info,metadata,link"]),
+        names,
+        "a successful wrapper may not have compiled"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn opaque_workspace_wrappers_do_not_snapshot_or_remove_old_objects() {

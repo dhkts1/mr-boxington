@@ -2126,6 +2126,7 @@ fn run_transparent_rustc(
     // Only a compilation this process waits for can clean up after itself.
     let objects = demand.as_ref().and_then(|_| {
         let working_dir = std::env::current_dir().ok()?;
+        clear_restored_outputs(wrapped, described, &working_dir);
         object_snapshot_for_transparent_compile(wrapped, described, &working_dir)
     });
 
@@ -2253,6 +2254,53 @@ fn record_transparent_compilation(
             ..Default::default()
         }),
     );
+}
+
+/// Unlink the outputs an earlier hit left read-only where a compilation that
+/// is not cached is about to write.
+///
+/// A unit that was restored once stops being cached when a setting, a flag, or
+/// something its build script printed changes, and rustc refuses to replace
+/// the store's read-only object. The names are read off the arguments because
+/// the parser may be what refused the invocation, and only the kinds it emits
+/// are named, since rustc writes no others back. Like the object snapshot,
+/// this leaves a wrapper alone: it can succeed without compiling.
+fn clear_restored_outputs(wrapped: bool, described: &[OsString], working_dir: &Path) {
+    use std::env::consts::{DLL_PREFIX, DLL_SUFFIX, EXE_SUFFIX};
+
+    if wrapped {
+        return;
+    }
+    let (Some(crate_name), Some(out_dir)) = (
+        crate_name_argument(described),
+        crate::rustc::flag_value(described, "--out-dir"),
+    ) else {
+        return;
+    };
+    let extra_filename = crate::unit_graph::codegen_options(described)
+        .filter_map(|option| option.strip_prefix("extra-filename="))
+        .last()
+        .unwrap_or_default();
+    let unit = format!("{crate_name}{extra_filename}");
+    // rustc links when it is not told what to emit.
+    let emits = crate::rustc::flag_value(described, "--emit").unwrap_or_else(|| "link".into());
+    let out_dir = working_dir.join(out_dir);
+    let outputs = emits
+        .split(',')
+        .flat_map(|kind| match kind {
+            "link" => vec![
+                format!("{unit}{EXE_SUFFIX}"),
+                format!("{unit}.wasm"),
+                format!("lib{unit}.rlib"),
+                format!("{DLL_PREFIX}{unit}{DLL_SUFFIX}"),
+            ],
+            "metadata" => vec![format!("lib{unit}.rmeta")],
+            "dep-info" => vec![format!("{unit}.d")],
+            _ => Vec::new(),
+        })
+        .map(|name| out_dir.join(name))
+        .collect::<Vec<_>>();
+    crate::materialize::clear_linked_outputs(outputs.iter().map(PathBuf::as_path));
 }
 
 /// Avoid object cleanup when a wrapper can report success without compiling.
