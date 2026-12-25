@@ -259,12 +259,12 @@ fn compile_cached(
     // The orchestrated session supplies the target root. A persistent wrapper
     // has no parent session, so first parse just enough of the invocation to
     // learn its output directory and use that as the stable target mapping.
-    let cache_native_links = session::cache_links_requested();
     // Scanned after response-file expansion, so a `--target`, `--out-dir`, or
     // crate type inside an `@argfile` is seen; an expansion the parser would
     // refuse is left as is, since parsing fails on it below anyway.
     let expanded = RustcInvocation::expand_arguments(arguments);
     let scanned = expanded.as_deref().unwrap_or(arguments);
+    let cache_native_links = session::cache_link_requested_for(scanned);
     // A platform without native-link action caching still needs to observe a
     // build-script executable so execution caching can key it by its exact
     // bytes. Parsing it is safe: the linked output itself is not published.

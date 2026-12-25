@@ -538,6 +538,21 @@ pub(crate) struct RawConfig {
         scope = "env"
     )]
     cache_links: bool,
+    /// Cache the linked programs a build makes, as well as the ones it runs.
+    ///
+    /// Turn this off to cache only proc macros and build scripts among native
+    /// links. Test binaries, executables, and `cdylib`s then link normally and
+    /// stay out of the store, where they are usually the largest entries.
+    /// Crates that use a proc macro can still be shared between checkouts,
+    /// which `cache_links = false` prevents. Has no effect when `cache_links`
+    /// is off.
+    #[usage(
+        key = "cache_program_links",
+        env = "MBX_CACHE_PROGRAM_LINKS",
+        default = true,
+        scope = "env"
+    )]
+    cache_program_links: bool,
     /// Append the full reason for every bypassed compilation to this path.
     #[usage(key = "bypass_log", env = "MBX_BYPASS_LOG", scope = "env")]
     _bypass_log: Option<PathBuf>,
@@ -1489,6 +1504,8 @@ pub(crate) struct CliSettings {
     pub removed_incremental_cap: bool,
     /// Whether natively linked programs may be cached.
     pub cache_links: bool,
+    /// Whether that includes programs the build does not run itself.
+    pub cache_program_links: bool,
     /// Whether the Cargo shim sends dev builds through blaze.
     pub blaze: bool,
     /// How many bytes of per-compilation rows one build may record; `None` is
@@ -1512,6 +1529,7 @@ impl Default for CliSettings {
             retired_seed_setting: false,
             removed_incremental_cap: false,
             cache_links: true,
+            cache_program_links: true,
             blaze: false,
             events_max_size: Some(DEFAULT_EVENTS_MAX_SIZE),
         }
@@ -2066,6 +2084,7 @@ impl Config {
                 retired_seed_setting: false,
                 removed_incremental_cap: false,
                 cache_links: raw.cache_links,
+                cache_program_links: raw.cache_program_links,
                 blaze: raw.blaze,
                 events_max_size: parse_optional_byte_size(&raw.events_max_size)
                     .wrap_err(Invalid("events_max_size"))?,
@@ -4402,6 +4421,15 @@ default = "rust-lld"
         }
         let config = configured(None, &[("MBX_VERIFY", "1")]).unwrap();
         assert!(config.verify);
+    }
+
+    #[test]
+    fn program_links_are_cached_until_turned_off_on_their_own() {
+        let (_, settings) = configured_for_cli(None, &[]).unwrap();
+        assert!(settings.cache_links && settings.cache_program_links);
+
+        let (_, settings) = configured_for_cli(None, &[("MBX_CACHE_PROGRAM_LINKS", "0")]).unwrap();
+        assert!(settings.cache_links && !settings.cache_program_links);
     }
 
     #[test]

@@ -222,6 +222,44 @@ fn only_a_binary_crate_type_is_a_possible_build_script() {
     assert!(!compiles_only_a_binary(&arguments(&["src/main.rs"])));
 }
 
+#[test]
+fn a_build_tool_link_is_a_proc_macro_or_a_build_script() {
+    let links = |values: &[&str]| {
+        links_a_build_tool(&values.iter().map(OsString::from).collect::<Vec<_>>())
+    };
+    assert!(links(&[
+        "--crate-name",
+        "derive",
+        "--crate-type",
+        "proc-macro"
+    ]));
+    assert!(links(&["--crate-name=derive", "--crate-type=proc-macro"]));
+    assert!(links(&[
+        "--crate-name",
+        "build_script_build",
+        "--crate-type",
+        "bin"
+    ]));
+
+    assert!(!links(&["--crate-name", "app", "--crate-type", "bin"]));
+    assert!(!links(&["--crate-name", "app", "--crate-type", "cdylib"]));
+    assert!(!links(&["--crate-name", "app", "--test"]));
+    assert!(!links(&[
+        "--crate-name",
+        "derive",
+        "--crate-type",
+        "proc-macro",
+        "--test"
+    ]));
+    // Its crate name alone does not make a library a build script.
+    assert!(!links(&[
+        "--crate-name",
+        "build_script_utils",
+        "--crate-type",
+        "lib"
+    ]));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_build_script_invoked_without_its_exe_extension_finds_the_preserved_copy() {

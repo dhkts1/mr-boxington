@@ -148,6 +148,7 @@ pub(crate) const INCREMENTAL_ROOT_ENV: &str = "MBX_INCREMENTAL_ROOT";
 pub(crate) const MANAGED_TARGET_LINKERS_ENV: &str = "MBX_MANAGED_TARGET_LINKERS";
 pub(crate) const MANAGED_LINKER_ENV: &str = "MBX_MANAGED_LINKER";
 pub const CACHE_LINKS_ENV: &str = "MBX_CACHE_LINKS";
+pub(crate) const CACHE_PROGRAM_LINKS_ENV: &str = "MBX_CACHE_PROGRAM_LINKS";
 /// Group completed builds for one later cache export, used by CI actions.
 pub const CACHE_EXPORT_GROUP_ENV: &str = "MBX_CACHE_EXPORT_GROUP";
 pub(crate) const WORKSPACE_ROOT_ENV: &str = "MBX_WORKSPACE_ROOT";
@@ -2813,6 +2814,11 @@ pub(crate) fn is_cargo_build_script(crate_name: &str) -> bool {
 /// build script. A library can share a build script's crate name, but never
 /// its crate type.
 pub(crate) fn compiles_only_a_binary(arguments: &[OsString]) -> bool {
+    every_crate_type_is(arguments, "bin")
+}
+
+/// Whether rustc was given a `--crate-type`, and none other than `expected`.
+fn every_crate_type_is(arguments: &[OsString], expected: &str) -> bool {
     let mut types = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -2827,7 +2833,7 @@ pub(crate) fn compiles_only_a_binary(arguments: &[OsString]) -> bool {
             types.extend(value.split(','));
         }
     }
-    !types.is_empty() && types.iter().all(|kind| *kind == "bin")
+    !types.is_empty() && types.iter().all(|kind| *kind == expected)
 }
 
 /// Whether rustc is asked for a native library output that mbx cannot cache:
@@ -2960,6 +2966,28 @@ pub fn cache_links_supported() -> bool {
 pub(crate) fn cache_links_requested() -> bool {
     cache_links_supported()
         && std::env::var_os(CACHE_LINKS_ENV).is_none_or(|value| !value.is_empty() && value != "0")
+}
+
+/// Whether the shim may cache the native link this rustc invocation makes.
+///
+/// `MBX_CACHE_PROGRAM_LINKS` is read as [`cache_links_requested`] reads its
+/// own variable. With it off, only a link the build itself runs is cached.
+pub(crate) fn cache_link_requested_for(arguments: &[OsString]) -> bool {
+    cache_links_requested()
+        && (std::env::var_os(CACHE_PROGRAM_LINKS_ENV)
+            .is_none_or(|value| !value.is_empty() && value != "0")
+            || links_a_build_tool(arguments))
+}
+
+/// Whether this rustc invocation links something the build runs: a proc macro
+/// or a build script. A proc-macro crate's own test binary is neither.
+fn links_a_build_tool(arguments: &[OsString]) -> bool {
+    if arguments.iter().any(|argument| argument == "--test") {
+        return false;
+    }
+    every_crate_type_is(arguments, "proc-macro")
+        || (compiles_only_a_binary(arguments)
+            && crate_name_argument(arguments).is_some_and(|name| is_cargo_build_script(&name)))
 }
 
 /// Whether a restore may hard link the store's object into the target
