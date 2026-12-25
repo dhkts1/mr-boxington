@@ -3834,16 +3834,18 @@ impl CacheAgent {
     ) -> Result<ExecutableIdentityKey> {
         // Restricted to the variables that actually select what an identity
         // probe reports: the toolchain rustup resolves, the SDK a linker
-        // driver builds against, a `-fuse-ld` linker selection, the search
-        // path a driver finds its linker on, and the working directory when
-        // that search path reaches into it. Anything else would let one key
-        // stand for two different compilers.
+        // driver builds against, a `-fuse-ld` linker selection, a `-B`
+        // directory a driver searches first for its linker and startup
+        // objects, the search path a driver finds its linker on, and the
+        // working directory when that search path reaches into it. Anything
+        // else would let one key stand for two different compilers.
         if !environment.keys().all(|name| {
             matches!(
                 name.as_str(),
                 "COMPILER_PATH"
                     | "GCC_EXEC_PREFIX"
                     | "LIBRARY_PATH"
+                    | "MBX_DRIVER_PREFIX"
                     | "MBX_FUSE_LD"
                     | "MBX_WORKING_DIRECTORY"
                     | "PATH"
