@@ -1032,6 +1032,16 @@ struct PersistedExecutableIdentity {
     stdout: String,
 }
 
+/// Whether `error` says that this user may not write where it tried to.
+fn is_read_only_error(error: &eyre::Report) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        )
+    })
+}
+
 impl CacheAgent {
     /// Create an agent backed by the cache rooted at `cache_dir`.
     pub fn new(cache_dir: impl Into<PathBuf>, version: impl Into<Arc<str>>) -> Self {
@@ -1440,8 +1450,8 @@ impl CacheAgent {
         // this request is in flight.
         let early_manifest = {
             let _write_guard = self.manifest_write_lock.lock().unwrap();
-            let _file_guard = self.lock_task_manifest(task)?;
-            self.load_task_manifest(task)?
+            let file_guard = self.lock_task_manifest_if_writable(task)?;
+            self.load_task_manifest_guarded(task, file_guard.as_ref())?
         };
         let early_actions: BTreeSet<_> = early_manifest
             .iter()
@@ -1495,8 +1505,8 @@ impl CacheAgent {
         // serialize every prediction for nothing.
         let manifest = if self.remote.is_some() && self.remote_mode.reads() {
             let _write_guard = self.manifest_write_lock.lock().unwrap();
-            let _file_guard = self.lock_task_manifest(task)?;
-            let local_manifest = self.load_task_manifest(task)?;
+            let file_guard = self.lock_task_manifest_if_writable(task)?;
+            let local_manifest = self.load_task_manifest_guarded(task, file_guard.as_ref())?;
             let local_baseline = local_manifest.clone();
             let manifest = match (remote_manifest, local_manifest) {
                 (Some(remote), Some(local)) => {
@@ -1526,7 +1536,7 @@ impl CacheAgent {
             if manifest != local_baseline
                 && let Some(manifest) = &manifest
             {
-                self.persist_task_manifest(manifest)?;
+                self.persist_task_manifest_if_writable(manifest, file_guard.as_ref())?;
             }
             manifest
         } else {
@@ -1621,7 +1631,8 @@ impl CacheAgent {
     /// store and then on the remote, and then the store's newest manifests,
     /// locally only. The first one found is persisted under `task` so the
     /// next command sees a complete baseline rather than only what this one
-    /// recorded, and a later session finds it without asking again.
+    /// recorded, and a later session finds it without asking again. A store
+    /// this user can only read keeps no copy, so each session asks again.
     async fn inherit_task_manifest(
         &self,
         task: &str,
@@ -1698,14 +1709,14 @@ impl CacheAgent {
             manifest.task = task.to_string();
             validate_task_manifest(&manifest, task)?;
             let _write_guard = self.manifest_write_lock.lock().unwrap();
-            let _file_guard = self.lock_task_manifest(task)?;
+            let file_guard = self.lock_task_manifest_if_writable(task)?;
             // Another process may have recorded this identity while the
             // fallbacks were being found. What it wrote describes this
             // lockfile and wins over an inheritance.
-            if let Some(recorded) = self.load_task_manifest(task)? {
+            if let Some(recorded) = self.load_task_manifest_guarded(task, file_guard.as_ref())? {
                 return Ok((Some(recorded), None, false));
             }
-            self.persist_task_manifest(&manifest)?;
+            self.persist_task_manifest_if_writable(&manifest, file_guard.as_ref())?;
             return Ok((Some(manifest), provenance, true));
         }
         Ok((None, None, false))
@@ -2146,6 +2157,59 @@ impl CacheAgent {
         let mut lock = crate::open_shared_lock(&path)?;
         lock.lock()?;
         Ok(lock)
+    }
+
+    /// Take the manifest's lock, or `None` in a store this user can only read.
+    ///
+    /// A shared store may be one user's to write and other users' to read. A
+    /// reader cannot create the lock of a lockfile nobody has recorded yet,
+    /// and that must not cost it the predictions it can read. Manifests are
+    /// replaced by a rename, so one read without the lock is whole. Any other
+    /// failure to lock is still an error.
+    fn lock_task_manifest_if_writable(&self, task: &str) -> Result<Option<fslock::LockFile>> {
+        match self.lock_task_manifest(task) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if is_read_only_error(&error) => {
+                debug!("the action manifest of {task} is read without its lock: {error}");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read the manifest under `guard`, or without a lock when there is none.
+    fn load_task_manifest_guarded(
+        &self,
+        task: &str,
+        guard: Option<&fslock::LockFile>,
+    ) -> Result<Option<TaskActionManifest>> {
+        let manifest = self.load_task_manifest(task)?;
+        if manifest.is_some() || guard.is_some() {
+            return Ok(manifest);
+        }
+        // A writer that moves a legacy JSON manifest to the binary format
+        // between this reader's two lookups makes both miss. The binary file
+        // is in place by then, so a second read finds it.
+        self.load_task_manifest(task)
+    }
+
+    /// Persist `manifest` under `guard`, unless this user can only read the
+    /// store. The session then uses the manifest from memory.
+    fn persist_task_manifest_if_writable(
+        &self,
+        manifest: &TaskActionManifest,
+        guard: Option<&fslock::LockFile>,
+    ) -> Result<()> {
+        if guard.is_none() {
+            return Ok(());
+        }
+        match self.persist_task_manifest(manifest) {
+            Err(error) if is_read_only_error(&error) => {
+                debug!("an action manifest was not persisted: {error}");
+                Ok(())
+            }
+            persisted => persisted,
+        }
     }
 
     fn load_task_manifest(&self, task: &str) -> Result<Option<TaskActionManifest>> {

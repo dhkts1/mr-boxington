@@ -2059,6 +2059,180 @@ async fn a_task_without_a_manifest_inherits_the_first_fallback_that_has_one() {
     assert_eq!(later.stats().predictions_loaded, 2);
 }
 
+/// A store whose manifests this user can read and not write, writable again
+/// when dropped so the temporary directory can be removed.
+#[cfg(unix)]
+struct ReadOnlyManifests(PathBuf);
+
+#[cfg(unix)]
+impl ReadOnlyManifests {
+    fn new(agent: &CacheAgent) -> Self {
+        let directory = agent.manifest_dir.as_path().to_path_buf();
+        std::fs::create_dir_all(directory.join("locks")).unwrap();
+        let this = Self(directory);
+        this.set_mode(0o555);
+        this
+    }
+
+    fn set_mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        for directory in [self.0.join("locks"), self.0.clone()] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    /// Root may write whatever the mode says, so the tests prove nothing there.
+    fn holds(&self) -> bool {
+        std::fs::write(self.0.join("probe"), b"").is_err()
+    }
+
+    fn entries(&self) -> Vec<String> {
+        let mut entries: Vec<_> = [self.0.join("locks"), self.0.clone()]
+            .iter()
+            .flat_map(|directory| std::fs::read_dir(directory).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyManifests {
+    fn drop(&mut self) {
+        self.set_mode(0o755);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reader_of_a_read_only_store_inherits_the_predictions_of_an_earlier_lockfile() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path().join("cache");
+    let previous = "a".repeat(64);
+    let current = "b".repeat(64);
+    let seed = CacheAgent::new(&cache, "test-version");
+    seed.persist_task_manifest(&TaskActionManifest {
+        version: TASK_ACTION_MANIFEST_VERSION,
+        task: previous.clone(),
+        predictions: seeded_predictions(&["first", "second"]),
+    })
+    .unwrap();
+    let store = ReadOnlyManifests::new(&seed);
+    if !store.holds() {
+        return;
+    }
+    let before = store.entries();
+
+    for lock_exists in [false, true] {
+        // The lock of the new lockfile may be there, made by a writer that
+        // recorded nothing under it. The manifest still cannot be written.
+        if lock_exists {
+            store.set_mode(0o755);
+            drop(seed.lock_task_manifest(&current).unwrap());
+            store.set_mode(0o555);
+        }
+        let agent = CacheAgent::new(&cache, "test-version");
+        let identities = vec![previous.clone()];
+        agent
+            .register_task_fallbacks(&current, move || identities.clone())
+            .unwrap();
+        let run = agent.begin_task(&current).await.unwrap();
+        assert_eq!(agent.stats().predictions_loaded, 2);
+        for name in ["first", "second"] {
+            assert!(matches!(
+                agent
+                    .respond(AgentRequest::FindActionPrediction {
+                        task: run.clone(),
+                        invocation: CacheDigest::blake3(name.as_bytes()),
+                    })
+                    .await,
+                AgentResponse::ActionPrediction {
+                    prediction: Some(_)
+                }
+            ));
+        }
+        assert!(agent.load_task_manifest(&current).unwrap().is_none());
+        if !lock_exists {
+            assert_eq!(store.entries(), before);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reader_of_a_read_only_store_without_manifests_only_misses() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path().join("cache");
+    let store = ReadOnlyManifests::new(&CacheAgent::new(&cache, "test-version"));
+    if !store.holds() {
+        return;
+    }
+
+    let current = "b".repeat(64);
+    let agent = CacheAgent::new(&cache, "test-version");
+    agent
+        .register_task_fallbacks(&current, || vec!["a".repeat(64)])
+        .unwrap();
+    let run = agent.begin_task(&current).await.unwrap();
+    assert_eq!(agent.stats().predictions_loaded, 0);
+    assert!(matches!(
+        agent
+            .respond(AgentRequest::FindActionPrediction {
+                task: run,
+                invocation: CacheDigest::blake3(b"first"),
+            })
+            .await,
+        AgentResponse::ActionPrediction { prediction: None }
+    ));
+}
+
+#[tokio::test]
+async fn a_lock_that_fails_for_another_reason_still_fails_the_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let agent = CacheAgent::new(directory.path().join("cache"), "test-version");
+    let task = "a".repeat(64);
+    // The lock's own path is taken by a directory.
+    std::fs::create_dir_all(agent.task_manifest_lock_path(&task)).unwrap();
+    assert!(agent.begin_task(&task).await.is_err());
+}
+
+#[test]
+fn a_manifest_read_without_its_lock_is_whole_while_it_is_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let agent = CacheAgent::new(directory.path().join("cache"), "test-version");
+    let task = "a".repeat(64);
+    let manifest = |names: &[&str]| TaskActionManifest {
+        version: TASK_ACTION_MANIFEST_VERSION,
+        task: task.clone(),
+        predictions: seeded_predictions(names),
+    };
+    let many: Vec<String> = (0..500).map(|index| format!("unit {index}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (short, long) = (manifest(&["first"]), manifest(&many));
+    agent.persist_task_manifest(&short).unwrap();
+
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..50 {
+                agent.persist_task_manifest(&long).unwrap();
+                agent.persist_task_manifest(&short).unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        let mut reads = 0;
+        while !done.load(Ordering::Relaxed) || reads == 0 {
+            let read = agent
+                .load_task_manifest_guarded(&task, None)
+                .unwrap()
+                .unwrap();
+            assert!([1, 500].contains(&read.predictions.len()));
+            reads += 1;
+        }
+    });
+}
+
 #[tokio::test]
 async fn an_unpublished_locally_inherited_fallback_is_withheld_from_its_new_identity() {
     let directory = tempfile::tempdir().unwrap();
