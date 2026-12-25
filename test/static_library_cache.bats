@@ -12,7 +12,7 @@ setup() {
   export CARGO_HOME="${CARGO_HOME:-$developer_home/.cargo}"
   _common_setup
 
-  unset CARGO_TARGET_DIR MBX_INCREMENTAL CARGO_INCREMENTAL CI MBX_CACHE_LINKS
+  unset CARGO_TARGET_DIR MBX_INCREMENTAL CARGO_INCREMENTAL CI MBX_CACHE_LINKS MBX_CACHE_PROGRAM_LINKS
   unset CC CXX HOST_CC HOST_CXX TARGET_CC TARGET_CXX
   export MBX_CACHE_DIR="$BATS_TEST_TMPDIR/store"
   # An edited crate would otherwise get private incremental state, which is

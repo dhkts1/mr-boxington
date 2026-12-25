@@ -196,6 +196,10 @@ version = "0.1.0"
 edition = "2021"
 [dependencies]
 audit-macro = { path = "macros" }
+# Debug information names the directory a macro was compiled in, and Cargo
+# leaves it out of macros and build scripts by default.
+[profile.dev.build-override]
+debug = true
 TOML
   cat >"$first/macros/Cargo.toml" <<'TOML'
 [package]
@@ -230,7 +234,8 @@ RUST
     run env MBX_SHARE_WORKSPACE_ROOT=1 MBX_STATS_REPORT="$BATS_TEST_TMPDIR/prefix-$side.json" \
       RUSTFLAGS="-Clink-arg=-B$BATS_TEST_TMPDIR/linker" "$MBX_BIN" build --offline
     assert_success
-    run grep -E '"unportable-native-link"' "$BATS_TEST_TMPDIR/prefix-$side.json"
+    assert_file_exists "$BATS_TEST_TMPDIR/prefix-$side.json"
+    run grep -E '"(unportable-native-link|unmodeled-driver-prefix)"' "$BATS_TEST_TMPDIR/prefix-$side.json"
     assert_failure
   done
   # The macro restores with the bytes the first checkout linked, so the
@@ -243,6 +248,10 @@ RUST
   assert_file_exists "$macro_a"
   run cmp "$macro_a" "$macro_b"
   assert_success
+  # Equal bytes could still both name the first checkout. One is no match; a
+  # file grep cannot read is two.
+  run grep -a -c -F prefix-a "$macro_b"
+  assert_equal "$status" 1
   run "$BATS_TEST_TMPDIR/prefix-b/target/debug/macro-consumer"
   assert_success
   assert_output 42
