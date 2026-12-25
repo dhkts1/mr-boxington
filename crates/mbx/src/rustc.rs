@@ -4157,6 +4157,7 @@ fn linker_for(invocation: &RustcInvocation, rustc: &OsStr) -> Result<Option<Link
         invocation.sysroot(),
     ) {
         Ok(identity) => Ok(Some(identity)),
+        Err(error) if error.is::<BypassReason>() => Err(error),
         Err(error) => Err(BypassReason::UnportableNativeLink(format!(
             "the linker could not be identified: {error:#}"
         ))

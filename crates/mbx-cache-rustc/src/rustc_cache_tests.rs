@@ -25,6 +25,10 @@ fn bypass_kinds_are_stable_and_field_independent() {
         "unmodeled-link-argument"
     );
     assert_eq!(
+        BypassReason::UnmodeledDriverPrefix("/tools/libm.a".into()).kind(),
+        "unmodeled-driver-prefix"
+    );
+    assert_eq!(
         BypassReason::AmbiguousOutputName(PathBuf::from("a.rlib")).kind(),
         "ambiguous-output-name"
     );

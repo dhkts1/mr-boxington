@@ -93,6 +93,9 @@ impl BypassReason {
             Self::UnmodeledLinkArgument(_) => Some(
                 "Remove the reported linker argument, or keep these links uncached if the argument is required.",
             ),
+            Self::UnmodeledDriverPrefix(_) => Some(
+                "Point `-B` at a directory that holds only linkers, such as `ld` and the program it links to.",
+            ),
             Self::UnmappedAbsolutePath(_) => Some(
                 "Move the input under the workspace, target, Cargo, toolchain, or home roots so mbx can give it a portable cache name.",
             ),
@@ -302,6 +305,10 @@ pub enum BypassReason {
     /// A linked output was given an argument to pass on to its linker.
     #[error("rustc link argument is not modeled by the cache adapter: {0}")]
     UnmodeledLinkArgument(String),
+    /// A `-B` directory holds a file the driver could use that the linker
+    /// identity does not describe.
+    #[error("linker search directory holds something other than a linker: {0}")]
+    UnmodeledDriverPrefix(String),
     /// A library search-path kind is not modeled.
     #[error("rustc search path kind is not cacheable yet: {0}")]
     UnsupportedSearchPath(String),

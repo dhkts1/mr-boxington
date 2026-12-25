@@ -1253,6 +1253,9 @@ pub(crate) fn guidance(kind: &str) -> &'static str {
         "unportable-native-link" => {
             "This link would embed a path, a timestamp, or a file mbx does not store, so another checkout could not use its result."
         }
+        "unmodeled-driver-prefix" => {
+            "The directory a `-B` link argument names holds something other than a linker, such as a library or a startup object. The link could read it, and mbx does not put it in the key. Keep only linkers in that directory."
+        }
         "unsupported-search-path" => {
             "A native search path kind is not a precise compiler input, so mbx cannot safely reuse this action."
         }
@@ -1385,6 +1388,7 @@ mod tests {
             "missing-native-library",
             "custom-target-native-library",
             "unportable-native-link",
+            "unmodeled-driver-prefix",
             "ambiguous-output-name",
             "unknown-flag",
             "unknown-codegen-option",

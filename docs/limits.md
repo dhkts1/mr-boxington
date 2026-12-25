@@ -284,6 +284,14 @@ run, or takes an absolute path as given, and puts that linker's path and
 version into the key. [Managed linkers](/linkers) route native links this way,
 so those links stay cacheable.
 
+One absolute `-C link-arg=-B<dir>` is modeled there too: mbx asks the driver
+which linker it selects with that directory and hashes the linker into the key.
+The directory may hold only linkers, named `ld`, `ld.bfd`, `ld.gold`, `ld.lld`,
+`ld.mold`, `ld.wild`, `lld`, `mold`, or `wild`. A driver can also take libraries,
+startup objects, and other tools from it, which the key does not describe, so
+with anything else in the directory the link bypasses as
+`unmodeled-driver-prefix`. mbx looks each time, so a file added later counts.
+
 Most other `-C link-arg` values bypass, because their text cannot say whether
 they name a file the key would need to hash. A few options read no file, so
 they enter the key as text:
