@@ -2729,6 +2729,7 @@ fn expected_rustc_bypass(reason: Option<&mbx_cache_rustc::BypassReason>) -> bool
                 | CustomTargetNativeLibrary(_)
                 | UnportableNativeLink(_)
                 | UnmodeledLinkArgument(_)
+                | UnmodeledDriverPrefix(_)
                 | UnsupportedSearchPath(_)
                 | UnmappedAbsolutePath(_)
                 | NonUtf8Argument { .. }

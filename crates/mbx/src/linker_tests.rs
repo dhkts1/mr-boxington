@@ -624,6 +624,61 @@ fn the_platform_gate_does_not_depend_on_who_set_the_variable() {
     }
 }
 
+/// The link is refused for what `added` is, not for a linker that could not be
+/// identified.
+#[cfg(unix)]
+fn assert_refused(identity: Result<LinkerIdentity>, added: &Path) {
+    let error = identity.expect_err("the directory holds more than linkers");
+    assert_eq!(
+        error.downcast_ref::<BypassReason>(),
+        Some(&BypassReason::UnmodeledDriverPrefix(
+            added.display().to_string()
+        )),
+        "{error:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_driver_prefix_may_hold_only_linkers() {
+    let directory = tempfile::tempdir().unwrap();
+    let prefix = directory.path();
+    for name in PREFIX_LINKERS.iter().filter(|name| **name != "ld") {
+        std::fs::write(prefix.join(name), "linker").unwrap();
+    }
+    // The usual layout: `ld` is a link to the linker beside it.
+    let ld = prefix.join("ld");
+    std::os::unix::fs::symlink("wild", &ld).unwrap();
+    require_only_linkers(prefix).unwrap();
+
+    // A linker's name on a directory does not make it one.
+    std::fs::remove_file(&ld).unwrap();
+    std::fs::create_dir(&ld).unwrap();
+    assert_refused_directory(prefix, &ld);
+    std::fs::remove_dir(&ld).unwrap();
+    require_only_linkers(prefix).unwrap();
+
+    // GCC searches a subdirectory named for its target and version.
+    let target = prefix.join("x86_64-linux-gnu");
+    std::fs::create_dir(&target).unwrap();
+    assert_refused_directory(prefix, &target);
+
+    assert!(matches!(
+        require_only_linkers(&prefix.join("missing")),
+        Err(BypassReason::UnmodeledDriverPrefix(_))
+    ));
+}
+
+#[cfg(unix)]
+fn assert_refused_directory(prefix: &Path, offending: &Path) {
+    assert_eq!(
+        require_only_linkers(prefix),
+        Err(BypassReason::UnmodeledDriverPrefix(
+            offending.display().to_string()
+        ))
+    );
+}
+
 /// A `-B` link asks the cache agent for its linker's identity before it
 /// probes. The agent refuses a query it does not know, and a refused query
 /// bypasses the link, so this goes through a real agent rather than a stand-in
@@ -643,6 +698,17 @@ fn a_driver_prefix_is_identified_through_the_cache_agent() {
         let recorded = identity_for(None, None, prefix.as_deref()).unwrap();
         assert_eq!(probed, recorded);
         std::fs::write(result, canonical_json(&probed).unwrap()).unwrap();
+        // An identity already recorded does not answer for a directory that
+        // has since gained something it does not describe.
+        if let Some(prefix) = prefix {
+            for name in ["libm.a", "libgcc_s.so.1", "crt1.o", "real-ld", "collect-ld"] {
+                let added = prefix.join(name);
+                std::fs::write(&added, name).unwrap();
+                assert_refused(identity_for(None, None, Some(&prefix)), &added);
+                std::fs::remove_file(&added).unwrap();
+            }
+            assert_eq!(identity_for(None, None, Some(&prefix)).unwrap(), recorded);
+        }
         return;
     }
     if which::which("cc").is_err() {

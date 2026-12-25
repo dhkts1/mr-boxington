@@ -14,7 +14,7 @@
 use crate::session;
 use eyre::{Context, Result, bail};
 use mbx_cache_core::{AgentRequest, AgentResponse, CacheDigest, PinnedFile, canonical_json};
-use mbx_cache_rustc::LinkerIdentity;
+use mbx_cache_rustc::{BypassReason, LinkerIdentity};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,11 @@ const IDENTITY_ENVIRONMENT: &[&str] = &[
     "VCToolsVersion",
     "WindowsSdkDir",
     "WindowsSDKVersion",
+];
+
+/// The only files a `-B` directory may hold for its links to be cached.
+const PREFIX_LINKERS: &[&str] = &[
+    "ld", "ld.bfd", "ld.gold", "ld.lld", "ld.mold", "ld.wild", "lld", "mold", "wild",
 ];
 
 /// What the driver is asked to place, and which of it a key cannot do without.
@@ -120,7 +125,8 @@ fn file_probes() -> FileProbes {
 /// `prefix` is a `-B<dir>` the adapter modeled for a native link. The driver
 /// searches it first for the linker and the startup objects, so every probe
 /// asks the driver with it, the directory joins the memoization key, and the
-/// linker it selects is hashed into the identity.
+/// linker it selects is hashed into the identity. A directory that holds
+/// anything but linkers is refused with a [`BypassReason`] of its own.
 pub(crate) fn identity_for(
     override_linker: Option<&Path>,
     fuse_ld: Option<&str>,
@@ -131,6 +137,11 @@ pub(crate) fn identity_for(
     }
     if prefix.is_some() && cfg!(windows) {
         bail!("a `-B` prefix with a Windows linker is not one mbx can identify");
+    }
+    // Before the recorded identity is looked up, so that a file added after it
+    // was recorded is seen as well.
+    if let Some(directory) = prefix {
+        require_only_linkers(directory)?;
     }
     let driver = if let Some(linker) = override_linker {
         let name = linker
@@ -208,6 +219,36 @@ pub(crate) fn identity_for(
     let (identity, pins) = probe(&driver, prefix, fuse_ld.as_ref(), search())?;
     record(&driver, &environment, &identity, pins)?;
     Ok(identity)
+}
+
+/// Refuse a `-B` directory that holds anything but linkers.
+///
+/// A driver takes more than the linker from it. GCC searches it for libraries,
+/// prefers a `real-ld` or `collect-ld` there to `ld`, and looks in
+/// subdirectories named for the target; Clang takes startup objects from it
+/// without listing it among its library directories. The identity describes
+/// none of those, so a link that could read one is not cached.
+fn require_only_linkers(directory: &Path) -> Result<(), BypassReason> {
+    let unreadable = |error: std::io::Error| {
+        BypassReason::UnmodeledDriverPrefix(format!(
+            "{} could not be read: {error}",
+            directory.display()
+        ))
+    };
+    for entry in std::fs::read_dir(directory).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        let named_as_linker = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| PREFIX_LINKERS.contains(&name));
+        // Follows a link: `ld` is often one to the linker beside it.
+        if !(named_as_linker && path.is_file()) {
+            return Err(BypassReason::UnmodeledDriverPrefix(
+                path.display().to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the driver's search for programs and objects reaches into the
