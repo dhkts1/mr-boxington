@@ -624,6 +624,88 @@ fn the_platform_gate_does_not_depend_on_who_set_the_variable() {
     }
 }
 
+/// A `-B` link asks the cache agent for its linker's identity before it
+/// probes. The agent refuses a query it does not know, and a refused query
+/// bypasses the link, so this goes through a real agent rather than a stand-in
+/// that answers anything. Each child is a session of its own over one store:
+/// what one records is what the next one could be served.
+#[cfg(unix)]
+#[test]
+fn a_driver_prefix_is_identified_through_the_cache_agent() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const PREFIX: &str = "MBX_TEST_DRIVER_PREFIX";
+    const RESULT: &str = "MBX_TEST_DRIVER_PREFIX_RESULT";
+    if let Some(result) = std::env::var_os(RESULT) {
+        let prefix = std::env::var_os(PREFIX).map(PathBuf::from);
+        let probed = identity_for(None, None, prefix.as_deref()).unwrap();
+        // The second question is answered from what the first one recorded.
+        let recorded = identity_for(None, None, prefix.as_deref()).unwrap();
+        assert_eq!(probed, recorded);
+        std::fs::write(result, canonical_json(&probed).unwrap()).unwrap();
+        return;
+    }
+    if which::which("cc").is_err() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let result = directory.path().join("identity.json");
+    let write_linker = |name: &str, build: &str| {
+        let prefix = directory.path().join(name);
+        std::fs::create_dir_all(&prefix).unwrap();
+        let linker = prefix.join("ld");
+        std::fs::write(
+            &linker,
+            format!("#!/bin/sh\n# {build}\necho 'Example linker 1.0'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&linker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prefix
+    };
+    let identify = |prefix: Option<&Path>| -> LinkerIdentity {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "linker::tests::a_driver_prefix_is_identified_through_the_cache_agent",
+                "--nocapture",
+            ])
+            .env("MBX_CACHE_DIR", directory.path().join("cache"))
+            // No session to reach, so the child runs the agent itself.
+            .env("MBX_SOCKET", "")
+            .env(RESULT, &result)
+            .env_remove(PREFIX);
+        if let Some(prefix) = prefix {
+            child.env(PREFIX, prefix);
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let identity = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
+        std::fs::remove_file(&result).unwrap();
+        identity
+    };
+    let digest = |prefix: &Path| Some(CacheDigest::blake3_file(&prefix.join("ld")).unwrap());
+
+    let first = write_linker("first", "build 1");
+    let second = write_linker("second", "build 2");
+    let first_identity = identify(Some(&first));
+    assert_eq!(first_identity.linker_digest, digest(&first));
+    assert_eq!(
+        identify(Some(&second)).linker_digest,
+        digest(&second),
+        "one prefix must not be answered with another's linker"
+    );
+    assert_eq!(identify(Some(&first)), first_identity);
+
+    // Same directory, version line and length, different linker.
+    write_linker("first", "build 3");
+    let rebuilt = identify(Some(&first));
+    assert_eq!(rebuilt.linker_digest, digest(&first));
+    assert_ne!(rebuilt, first_identity);
+
+    assert_eq!(identify(None).linker_digest, None);
+}
+
 #[cfg(unix)]
 #[test]
 fn relative_linker_searches_key_the_identity_by_working_directory() {

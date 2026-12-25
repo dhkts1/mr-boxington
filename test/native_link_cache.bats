@@ -182,6 +182,72 @@ test_binary() {
   assert_success
 }
 
+# Two copies of one workspace with a proc macro, a build script, and a program
+# with a test, in `prefix-a` and `prefix-b`, and a directory whose `ld` is this
+# host's own linker for a `-B` flag to select.
+driver_prefix_fixture() {
+  local first="$BATS_TEST_TMPDIR/prefix-a"
+  mkdir -p "$first/macros/src" "$first/src" "$BATS_TEST_TMPDIR/linker"
+  ln -s "$(command -v ld)" "$BATS_TEST_TMPDIR/linker/ld"
+  cat >"$first/Cargo.toml" <<'TOML'
+[package]
+name = "macro-consumer"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+audit-macro = { path = "macros" }
+TOML
+  cat >"$first/macros/Cargo.toml" <<'TOML'
+[package]
+name = "audit-macro"
+version = "0.1.0"
+edition = "2021"
+[lib]
+proc-macro = true
+TOML
+  cat >"$first/macros/src/lib.rs" <<'RUST'
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn identity(input: TokenStream) -> TokenStream { input }
+RUST
+  echo 'fn main() { println!("cargo:rerun-if-changed=build.rs"); }' >"$first/build.rs"
+  echo 'audit_macro::identity! { pub fn answer() -> u32 { 42 } }' >"$first/src/lib.rs"
+  cat >"$first/src/main.rs" <<'RUST'
+fn main() { println!("{}", macro_consumer::answer()); }
+#[test]
+fn answers() { assert_eq!(macro_consumer::answer(), 42); }
+RUST
+  cp -R "$first" "$BATS_TEST_TMPDIR/prefix-b"
+}
+
+@test "a Linux link with a -B prefix is shared across checkouts" {
+  [[ "$(uname -s)" == Linux ]] || skip "the prefix selects a GNU-style ld"
+  driver_prefix_fixture
+  local side
+  for side in a b; do
+    cd "$BATS_TEST_TMPDIR/prefix-$side"
+    run env MBX_SHARE_WORKSPACE_ROOT=1 MBX_STATS_REPORT="$BATS_TEST_TMPDIR/prefix-$side.json" \
+      RUSTFLAGS="-Clink-arg=-B$BATS_TEST_TMPDIR/linker" "$MBX_BIN" build --offline
+    assert_success
+    run grep -E '"unportable-native-link"' "$BATS_TEST_TMPDIR/prefix-$side.json"
+    assert_failure
+  done
+  # The macro restores with the bytes the first checkout linked, so the
+  # library that reads it restores too, and so on up to the program.
+  run grep -E '"misses"[[:space:]]*:[[:space:]]*0,' "$BATS_TEST_TMPDIR/prefix-b.json"
+  assert_success
+  local macro_a macro_b
+  macro_a="$(find -L "$BATS_TEST_TMPDIR/prefix-a/target" -name 'libaudit_macro-*.so' | head -1)"
+  macro_b="$(find -L "$BATS_TEST_TMPDIR/prefix-b/target" -name 'libaudit_macro-*.so' | head -1)"
+  assert_file_exists "$macro_a"
+  run cmp "$macro_a" "$macro_b"
+  assert_success
+  run "$BATS_TEST_TMPDIR/prefix-b/target/debug/macro-consumer"
+  assert_success
+  assert_output 42
+}
+
 @test "macOS proc macros and their consumers verify across checkouts" {
   [[ "$(uname -s)" == Darwin ]] || skip "Mach-O install names are macOS-specific"
   local first="$BATS_TEST_TMPDIR/macro-a" second="$BATS_TEST_TMPDIR/macro-b"
