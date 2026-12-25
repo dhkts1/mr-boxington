@@ -541,11 +541,12 @@ pub(crate) struct RawConfig {
     /// Cache the linked programs a build makes, as well as the ones it runs.
     ///
     /// Turn this off to cache only proc macros and build scripts among native
-    /// links. Test binaries, executables, and `cdylib`s then link normally and
-    /// stay out of the store, where they are usually the largest entries.
-    /// Crates that use a proc macro can still be shared between checkouts,
-    /// which `cache_links = false` prevents. Has no effect when `cache_links`
-    /// is off.
+    /// links. The host's test binaries, executables, and `cdylib`s then link
+    /// normally and stay out of the store, where they are usually the largest
+    /// entries. The built-in WebAssembly targets are cached regardless of this
+    /// setting. Crates that use a proc macro can still be shared between
+    /// checkouts, which `cache_links = false` prevents. Has no effect when
+    /// `cache_links` is off.
     #[usage(
         key = "cache_program_links",
         env = "MBX_CACHE_PROGRAM_LINKS",
