@@ -10,7 +10,7 @@ setup() {
   # MBX_CACHE_LINKS above all: two cases here state what an unconfigured
   # machine does, and an inherited value would answer for it -- a leftover
   # 1 hiding a regression in the default, a leftover 0 failing the counts.
-  unset CARGO_TARGET_DIR MBX_INCREMENTAL CARGO_INCREMENTAL CI MBX_CACHE_LINKS
+  unset CARGO_TARGET_DIR MBX_INCREMENTAL CARGO_INCREMENTAL CI MBX_CACHE_LINKS MBX_CACHE_PROGRAM_LINKS
   export MBX_CACHE_DIR="$BATS_TEST_TMPDIR/store"
 
   export PROJECT="$BATS_TEST_TMPDIR/project"
@@ -246,6 +246,32 @@ RUST
   run "$BATS_TEST_TMPDIR/prefix-b/target/debug/macro-consumer"
   assert_success
   assert_output 42
+}
+
+@test "MBX_CACHE_PROGRAM_LINKS=0 caches proc macros and build scripts only" {
+  [[ "$(uname -s)" == Linux ]] || skip "the prefix selects a GNU-style ld"
+  driver_prefix_fixture
+  local side
+  for side in a b; do
+    cd "$BATS_TEST_TMPDIR/prefix-$side"
+    run env MBX_CACHE_PROGRAM_LINKS=0 MBX_SHARE_WORKSPACE_ROOT=1 \
+      MBX_STATS_REPORT="$BATS_TEST_TMPDIR/prefix-$side.json" MBX_BYPASS_LOG="$BATS_TEST_TMPDIR/prefix-$side.tsv" \
+      RUSTFLAGS="-Clink-arg=-B$BATS_TEST_TMPDIR/linker" "$MBX_BIN" test --no-run --offline
+    assert_success
+  done
+  run grep -E '"misses"[[:space:]]*:[[:space:]]*0,' "$BATS_TEST_TMPDIR/prefix-b.json"
+  assert_success
+  # The two test binaries link outside the cache. The proc macro and the build
+  # script are links too, and restored: they are not among the bypasses.
+  run grep '^unsupported-crate-type' "$BATS_TEST_TMPDIR/prefix-b.tsv"
+  assert_success
+  assert_output --partial 'not cacheable yet: test'
+  refute_output --partial 'not cacheable yet: proc-macro'
+  refute_output --partial 'not cacheable yet: bin'
+  run cmp \
+    "$(find -L "$BATS_TEST_TMPDIR/prefix-a/target" -name 'libaudit_macro-*.so' | head -1)" \
+    "$(find -L "$BATS_TEST_TMPDIR/prefix-b/target" -name 'libaudit_macro-*.so' | head -1)"
+  assert_success
 }
 
 @test "macOS proc macros and their consumers verify across checkouts" {

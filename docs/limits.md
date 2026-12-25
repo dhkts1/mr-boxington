@@ -122,7 +122,10 @@ and Windows by putting the rest of the link into the key:
 
 Two hosts that differ in any of those produce different keys and miss.
 [`cache_links`](/configuration#cache-links) (`MBX_CACHE_LINKS=0`) turns
-native-link caching off.
+native-link caching off. To keep only proc macros and build scripts in the
+store, and leave out test binaries, executables, and `cdylib`s, set
+[`cache_program_links`](/configuration#cache-program-links)
+(`MBX_CACHE_PROGRAM_LINKS=0`).
 
 A host `cdylib` is cached the same way on Linux. On macOS a `cdylib` records
 its own output path as its install name, and on Windows it leaves an import

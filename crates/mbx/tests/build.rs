@@ -941,6 +941,7 @@ fn isolated_cargo_command(
         // Native links are cached by default and several counts here include
         // one, so an inherited answer would decide them.
         .env_remove("MBX_CACHE_LINKS")
+        .env_remove("MBX_CACHE_PROGRAM_LINKS")
         // An action may group every build in the surrounding job. Individual
         // tests opt into that explicitly rather than leaking into its group.
         .env_remove(mbx::session::CACHE_EXPORT_GROUP_ENV)

@@ -77,6 +77,17 @@ Cache natively linked test binaries, executables, and proc macros.
 
 On Linux, `cdylib`s are cached too. Only links for the host qualify: a binary, test, or `cdylib` built with an explicit `--target`, including one set by `build.target`, still links normally even when it names the host triple. The built-in WebAssembly targets are cached regardless of this setting. On macOS this also passes ld64 `-oso_prefix` so a debug-info link's debug map stops naming this checkout, which is what lets the link cache. Supported on Linux, macOS, and Windows; a link mbx cannot describe exactly still links normally.
 
+### `cache_program_links`
+
+- **Type:** `bool`
+- **Default:** `true`
+- **Scope:** only from the environment or the command line
+- **Set with:** `MBX_CACHE_PROGRAM_LINKS`
+
+Cache the linked programs a build makes, as well as the ones it runs.
+
+Turn this off to cache only proc macros and build scripts among native links. Test binaries, executables, and `cdylib`s then link normally and stay out of the store, where they are usually the largest entries. Crates that use a proc macro can still be shared between checkouts, which `cache_links = false` prevents. Has no effect when `cache_links` is off.
+
 ### `cc`
 
 - **Type:** `bool`
